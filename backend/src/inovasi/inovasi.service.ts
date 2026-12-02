@@ -1262,9 +1262,7 @@ export class InovasiService {
 
       if (assessment_answers && assessment_answers.length > 0) {
         await tx.assessmentAnswer.deleteMany({ where: { inovasi_id: id, tahap: 1, source: 'SATKER' } });
-        if (existing.status === 'PERBAIKAN') {
-          await tx.assessmentAnswer.deleteMany({ where: { inovasi_id: id, tahap: 1, source: 'PENILAI' } });
-        }
+        // Keep reviewer-owned answers when the Satker resubmits a returned proposal.
         await tx.assessmentAnswer.createMany({
           data: assessment_answers.map((a: any) => ({
             inovasi_id: id,
@@ -1653,9 +1651,6 @@ export class InovasiService {
         ? await this.ensureOpenRevisionLog(tx, { id, catatan_perbaikan: existing.catatan_perbaikan })
         : null;
       await tx.assessmentAnswer.deleteMany({ where: { inovasi_id: id, tahap: 1, source: 'SATKER' } });
-      if (existing.status === 'PERBAIKAN') {
-        await tx.assessmentAnswer.deleteMany({ where: { inovasi_id: id, tahap: 1, source: 'PENILAI' } });
-      }
 
       if (assessmentAnswers.length > 0) {
         await tx.assessmentAnswer.createMany({
