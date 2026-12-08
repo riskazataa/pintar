@@ -439,8 +439,10 @@ export class InovasiService {
       };
     }
     const allSignatures = inovasi.usulan_signatures;
+    const unitHasReviewHistory = user?.role === 'UNIT'
+      && (inovasi.status === StatusInovasi.PERBAIKAN || inovasi.revision_logs.length > 0);
     const maySeeReviewerAnswers = (user?.role !== 'UNIT' && view !== 'self-assessment')
-      || (user?.role === 'UNIT' && inovasi.status === StatusInovasi.PERBAIKAN);
+      || unitHasReviewHistory;
     const savedAnswers = await this.getStage1Answers(inovasi.assessment_answers, maySeeReviewerAnswers);
     const showBlankTemplate = view === 'self-assessment'
       && inovasi.status !== StatusInovasi.DRAFT
