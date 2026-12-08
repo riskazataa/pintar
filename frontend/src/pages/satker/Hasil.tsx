@@ -281,6 +281,10 @@ export default function Hasil() {
                   <td className="whitespace-nowrap border-b border-slate-100 px-4 py-4 text-slate-500">{formatDate(item.created_at || item.createdAt)}</td>
                   <td className="border-b border-slate-100 px-4 py-4 font-semibold text-slate-800">{item.judul || '—'}</td>
                   {([1, 2] as const).map((stage) => {
+                    const stage1DidNotPass = item.hasil_penilaian_tahap1 === 'TIDAK_LOLOS'
+                    if (stage === 2 && stage1DidNotPass) {
+                      return <td key={stage} className="min-w-[250px] border-b border-slate-100 px-4 py-4 text-sm text-slate-500">Tidak dilanjutkan</td>
+                    }
                     const result = stage === 1 ? item.hasil_penilaian_tahap1 : item.hasil_penilaian_tahap2
                     const isComplete = result === 'LOLOS' || result === 'TIDAK_LOLOS'
                     return <td key={stage} className="min-w-[250px] border-b border-slate-100 px-4 py-4">

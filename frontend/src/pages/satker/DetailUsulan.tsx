@@ -72,6 +72,7 @@ export default function DetailUsulan() {
   }
 
   const assessmentRows = buildTreeStructure(data.assessment_answers ?? []).map(({ ans }) => ans)
+  const stage1Result = data.hasil_penilaian_tahap1 ?? data.hasil_penilaian
 
   return (
     <div className="space-y-6 pb-10">
@@ -91,8 +92,11 @@ export default function DetailUsulan() {
         </div>
       </div>
 
-      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-        {[{ title: 'Hasil Penilaian Pertama', result: data.hasil_penilaian_tahap1 ?? data.hasil_penilaian }, { title: 'Hasil Penilaian Kedua', result: data.hasil_penilaian_tahap2 }].map(({ title, result }) => (
+      <div className={`grid grid-cols-1 gap-4 ${stage1Result === 'TIDAK_LOLOS' ? '' : 'sm:grid-cols-2'}`}>
+        {[
+          { title: 'Hasil Seleksi Awal', result: stage1Result },
+          ...(stage1Result === 'TIDAK_LOLOS' ? [] : [{ title: 'Hasil Penilaian Akhir', result: data.hasil_penilaian_tahap2 }]),
+        ].map(({ title, result }) => (
           <section key={title} className="rounded-2xl border border-gray-100 bg-white p-5 shadow-sm">
             <p className="text-xs font-semibold uppercase tracking-wide text-gray-500">{title}</p>
             <span className={'mt-3 inline-flex rounded-full border px-3 py-1.5 text-sm font-semibold ' + (result === 'LOLOS' ? 'border-emerald-200 bg-emerald-50 text-emerald-700' : result === 'TIDAK_LOLOS' ? 'border-rose-200 bg-rose-50 text-rose-700' : 'border-amber-200 bg-amber-50 text-amber-700')}>

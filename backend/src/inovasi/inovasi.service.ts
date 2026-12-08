@@ -49,6 +49,25 @@ export class InovasiService {
     }
   }
 
+  private async assertStage2IsAvailable(db: Prisma.TransactionClient | PrismaService, inovasiId: number) {
+    const inovasi = await db.inovasi.findUnique({
+      where: { id: inovasiId },
+      select: {
+        status: true,
+        penilai: { select: { id: true } },
+        usulan_signatures: {
+          where: { tahap: 1, invalidated_at: null },
+          select: { user_id: true, tahap: true, keputusan: true },
+        },
+      },
+    });
+    if (!inovasi) throw new NotFoundException('Inovasi tidak ditemukan');
+    if (inovasi.status !== StatusInovasi.SELESAI_EVALUASI
+      || hasilPenilaian(inovasi.penilai, inovasi.usulan_signatures, 1) !== 'LOLOS') {
+      throw new BadRequestException('Penilaian Akhir hanya tersedia bagi inovasi yang Lolos Seleksi Awal.');
+    }
+  }
+
   private get includeConfig() {
     return {
       satker: { select: { id: true, nama_satker: true } },
@@ -110,7 +129,24 @@ export class InovasiService {
       where.satker_id = satker_id;
     }
 
-    if (query.tahap === 2) where.status = StatusInovasi.SELESAI_EVALUASI;
+    if (query.tahap === 2) {
+      where.status = StatusInovasi.SELESAI_EVALUASI;
+      const stage1Results = await this.prisma.inovasi.findMany({
+        where: { status: StatusInovasi.SELESAI_EVALUASI },
+        select: {
+          id: true,
+          penilai: { select: { id: true } },
+          usulan_signatures: {
+            where: { tahap: 1, invalidated_at: null },
+            select: { user_id: true, tahap: true, keputusan: true },
+          },
+        },
+      });
+      const eligibleIds = stage1Results
+        .filter((item) => hasilPenilaian(item.penilai, item.usulan_signatures, 1) === 'LOLOS')
+        .map((item) => item.id);
+      where.id = { in: eligibleIds.length ? eligibleIds : [-1] };
+    }
     if (assignedToMeAny && user.sub) {
       const existingConditions = Array.isArray(where.AND)
         ? where.AND
@@ -217,13 +253,16 @@ export class InovasiService {
     }
 
     return {
-      data: data.map((item) => ({
-        ...item,
-        hasil_penilaian: hasilPenilaian(query.tahap === 2 ? item.penilai_tahap2 : item.penilai, item.usulan_signatures, query.tahap ?? 1),
-        hasil_penilaian_tahap1: hasilPenilaian(item.penilai, item.usulan_signatures, 1),
-        hasil_penilaian_tahap2: hasilPenilaian(item.penilai_tahap2, item.usulan_signatures, 2),
-        ...(query.tahap === 2 ? { status: item.status_tahap2, penilai: item.penilai_tahap2 } : {}),
-      })),
+      data: data.map((item) => {
+        const stage1Result = hasilPenilaian(item.penilai, item.usulan_signatures, 1);
+        return {
+          ...item,
+          hasil_penilaian: hasilPenilaian(query.tahap === 2 ? item.penilai_tahap2 : item.penilai, item.usulan_signatures, query.tahap ?? 1),
+          hasil_penilaian_tahap1: stage1Result,
+          hasil_penilaian_tahap2: stage1Result === 'TIDAK_LOLOS' ? null : hasilPenilaian(item.penilai_tahap2, item.usulan_signatures, 2),
+          ...(query.tahap === 2 ? { status: item.status_tahap2, penilai: item.penilai_tahap2 } : {}),
+        };
+      }),
       meta: {
         total,
         page,
@@ -374,6 +413,9 @@ export class InovasiService {
 
     if (tahap === 2) {
       if (inovasi.status !== StatusInovasi.SELESAI_EVALUASI) throw new BadRequestException('Tahap 1 belum selesai');
+      if (hasilPenilaian(inovasi.penilai, inovasi.usulan_signatures, 1) !== 'LOLOS') {
+        throw new BadRequestException('Penilaian Akhir hanya tersedia bagi inovasi yang Lolos Seleksi Awal.');
+      }
       const signatures = inovasi.usulan_signatures.filter((s) => s.tahap === 2);
       const saved = inovasi.assessment_answers.filter((a) => a.tahap === 2
         && a.source === 'PENILAI'
@@ -437,13 +479,14 @@ export class InovasiService {
       keputusan: sig.keputusan,
     }));
 
+    const stage1Result = hasilPenilaian(inovasi.penilai, allSignatures, 1);
     return {
       ...inovasi,
       assessment_answers: this.orderAssessmentAnswers(answers),
       self_assessment_template_only: selfAssessmentTemplateOnly,
       hasil_penilaian: hasilPenilaian(inovasi.penilai, inovasi.usulan_signatures),
-      hasil_penilaian_tahap1: hasilPenilaian(inovasi.penilai, allSignatures, 1),
-      hasil_penilaian_tahap2: hasilPenilaian(inovasi.penilai_tahap2, allSignatures, 2),
+      hasil_penilaian_tahap1: stage1Result,
+      hasil_penilaian_tahap2: stage1Result === 'TIDAK_LOLOS' ? null : hasilPenilaian(inovasi.penilai_tahap2, allSignatures, 2),
       assigned_users: assignedUsers,
       signatures: signatures,
     };
@@ -524,7 +567,7 @@ export class InovasiService {
       });
       if (users.length !== penilaiIds.length) throw new NotFoundException('Beberapa user penilai tidak ditemukan');
 
-      if (tahap === 2 && inovasi.status !== StatusInovasi.SELESAI_EVALUASI) throw new BadRequestException('Tahap 1 belum selesai');
+      if (tahap === 2) await this.assertStage2IsAvailable(tx, inovasiId);
       const currentReviewerIds = new Set(
         (tahap === 2 ? inovasi.penilai_tahap2 : inovasi.penilai).map((reviewer) => reviewer.id),
       );
@@ -570,8 +613,8 @@ export class InovasiService {
             penilai: { select: { id: true } },
             penilai_tahap2: { select: { id: true } },
             usulan_signatures: {
-              where: { tahap, invalidated_at: null },
-              select: { user_id: true },
+              where: { invalidated_at: null },
+              select: { user_id: true, tahap: true, keputusan: true },
             },
           },
         }),
@@ -590,17 +633,19 @@ export class InovasiService {
 
       const requestedReviewerIds = new Set(penilaiIds);
       for (const inovasi of inovasiList) {
-        if (tahap === 2 && inovasi.status !== StatusInovasi.SELESAI_EVALUASI) {
-          throw new BadRequestException('Tahap 2 hanya dapat ditugaskan pada usulan yang sudah menyelesaikan Tahap 1');
+        if (tahap === 2 && (inovasi.status !== StatusInovasi.SELESAI_EVALUASI
+          || hasilPenilaian(inovasi.penilai, inovasi.usulan_signatures, 1) !== 'LOLOS')) {
+          throw new BadRequestException('Penilaian Akhir hanya tersedia bagi inovasi yang Lolos Seleksi Awal.');
         }
+        const stageSignatures = inovasi.usulan_signatures.filter((signature) => signature.tahap === tahap);
         const currentReviewerIds = new Set(
           (tahap === 2 ? inovasi.penilai_tahap2 : inovasi.penilai).map((reviewer) => reviewer.id),
         );
-        if (inovasi.usulan_signatures.length) {
+        if (stageSignatures.length) {
           if (penilaiIds.some((id) => !currentReviewerIds.has(id))) {
             throw new BadRequestException(`Usulan #${inovasi.id} sudah memiliki tanda tangan; penilai baru tidak dapat ditambahkan`);
           }
-          if (inovasi.usulan_signatures.some((signature) => !requestedReviewerIds.has(signature.user_id))) {
+          if (stageSignatures.some((signature) => !requestedReviewerIds.has(signature.user_id))) {
             throw new BadRequestException(`Usulan #${inovasi.id} sudah memiliki tanda tangan; penilai yang menandatangani tidak dapat dihapus`);
           }
         }
@@ -705,7 +750,9 @@ export class InovasiService {
           },
           select: {
             id: true,
-            usulan_signatures: { where: { tahap, invalidated_at: null }, select: { user_id: true } },
+            usulan_signatures: { where: { invalidated_at: null }, select: { user_id: true, tahap: true, keputusan: true } },
+            status: true,
+            penilai: { select: { id: true } },
           },
         }),
         tx.user.findMany({
@@ -718,8 +765,13 @@ export class InovasiService {
         throw new NotFoundException('Beberapa user penilai tidak ditemukan atau belum aktif');
       }
 
-      const assignable = inovasiList.filter((inovasi) => inovasi.usulan_signatures.length === 0);
-      const skippedSigned = inovasiList.length - assignable.length;
+      const eligible = tahap === 2
+        ? inovasiList.filter((inovasi) => inovasi.status === StatusInovasi.SELESAI_EVALUASI
+          && hasilPenilaian(inovasi.penilai, inovasi.usulan_signatures, 1) === 'LOLOS')
+        : inovasiList;
+      const skippedNotPassed = tahap === 2 ? inovasiList.length - eligible.length : 0;
+      const assignable = eligible.filter((inovasi) => !inovasi.usulan_signatures.some((signature) => signature.tahap === tahap));
+      const skippedSigned = eligible.length - assignable.length;
       const relation = tahap === 2 ? 'penilai_tahap2' : 'penilai';
       for (const inovasi of assignable) {
         await tx.inovasi.update({
@@ -728,7 +780,7 @@ export class InovasiService {
         });
       }
 
-      return { updated: assignable.length, skipped_signed: skippedSigned, tahap, tahun, satker_count: satkerIds.length };
+      return { updated: assignable.length, skipped_signed: skippedSigned, skipped_not_passed: skippedNotPassed, tahap, tahun, satker_count: satkerIds.length };
     });
   }
 
@@ -1329,6 +1381,7 @@ export class InovasiService {
 
     const isAssigned = (tahap === 2 ? inovasi.penilai_tahap2 : inovasi.penilai).some((reviewer) => reviewer.id === user.sub);
     if (!isAssigned) throw new ForbiddenException('Anda tidak ditugaskan sebagai penilai inovasi ini');
+    if (tahap === 2) await this.assertStage2IsAvailable(this.prisma, inovasiId);
 
     const status = tahap === 2 ? inovasi.status_tahap2 : inovasi.status;
     if (status === StatusInovasi.PERBAIKAN) {
@@ -1424,6 +1477,7 @@ export class InovasiService {
         include: { penilai: { select: { id: true } }, penilai_tahap2: { select: { id: true } } },
       });
       if (!latest) throw new NotFoundException('Inovasi tidak ditemukan');
+      if (tahap === 2) await this.assertStage2IsAvailable(tx, inovasiId);
       const stillAssigned = (tahap === 2 ? latest.penilai_tahap2 : latest.penilai).some((reviewer) => reviewer.id === user.sub);
       if (!stillAssigned) throw new ForbiddenException('Penugasan reviewer sudah berubah');
       const latestStatus = tahap === 2 ? latest.status_tahap2 : latest.status;
@@ -1504,6 +1558,7 @@ export class InovasiService {
     if (!inovasi) {
       throw new NotFoundException('Inovasi tidak ditemukan');
     }
+    if (tahap === 2) await this.assertStage2IsAvailable(this.prisma, inovasiId);
 
     const assignedReviewers = tahap === 2 ? inovasi.penilai_tahap2 : inovasi.penilai;
     if (assignedReviewers.length > 1) {
@@ -1572,6 +1627,7 @@ export class InovasiService {
       if (!latest || (tahap === 2 ? latest.status_tahap2 : latest.status) === StatusInovasi.PERBAIKAN) {
         throw new ForbiddenException('Usulan sedang menunggu perbaikan Satker. Reviewer belum dapat mengedit penilaian.');
       }
+      if (tahap === 2) await this.assertStage2IsAvailable(tx, inovasiId);
       await tx.assessmentAnswer.deleteMany({
         where: { inovasi_id: inovasiId, tahap, source: 'PENILAI' },
       });
@@ -1934,6 +1990,7 @@ export class InovasiService {
       if (!inovasi) {
         throw new NotFoundException('Inovasi tidak ditemukan');
       }
+      if (tahap === 2) await this.assertStage2IsAvailable(tx, id);
 
       const signer = await tx.user.findUniqueOrThrow({ where: { id: user.sub }, select: { nama_lengkap: true, role: true, satker_id: true } });
       const isUnitSigner = tahap === 2 && signer.role === 'UNIT' && signer.satker_id === inovasi.satker_id;
