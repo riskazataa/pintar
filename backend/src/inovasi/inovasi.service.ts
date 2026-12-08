@@ -439,8 +439,14 @@ export class InovasiService {
       };
     }
     const allSignatures = inovasi.usulan_signatures;
+    const unitHasSavedReviewerAnswers = user?.role === 'UNIT'
+      && inovasi.assessment_answers.some((answer) => answer.tahap === 1
+        && answer.source === 'PENILAI'
+        && answer.question?.is_active !== false);
     const unitHasReviewHistory = user?.role === 'UNIT'
-      && (inovasi.status === StatusInovasi.PERBAIKAN || inovasi.revision_logs.length > 0);
+      && (inovasi.status === StatusInovasi.PERBAIKAN
+        || inovasi.revision_logs.length > 0
+        || unitHasSavedReviewerAnswers);
     const maySeeReviewerAnswers = (user?.role !== 'UNIT' && view !== 'self-assessment')
       || unitHasReviewHistory;
     const savedAnswers = await this.getStage1Answers(inovasi.assessment_answers, maySeeReviewerAnswers);
